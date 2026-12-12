@@ -48,6 +48,7 @@ import kotlin.concurrent.thread
 class MainActivity : Activity() {
     private val prefs by lazy { getSharedPreferences("app", MODE_PRIVATE) }
     private var links = mutableListOf<String>()
+    private var subs = mutableListOf<SubEntry>()
     private val pings = mutableMapOf<String, String>()
     private var selected = 0
     private var inSettings = false
@@ -109,11 +110,15 @@ class MainActivity : Activity() {
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
         links = prefs.getString("links", "")!!.lines().filter { it.isNotBlank() }.toMutableList()
+        subs = SubStore.load(prefs)
         selected = prefs.getInt("selected", 0)
         if (!prefs.contains("language")) prefs.edit().putString("language", "ru").apply()
         sort = prefs.getInt("sort", 0)
         quickConnectPending = intent?.getBooleanExtra("quick_connect", false) == true
         checkUpdate(false)
+        if (prefs.getBoolean("autosub", false) && subs.isNotEmpty()) {
+            h.postDelayed({ refreshSubs(subs.toList(), true) }, 1200)
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -151,6 +156,7 @@ class MainActivity : Activity() {
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
     private fun save() = prefs.edit().putString("links", links.joinToString("\n")).putInt("selected", selected).apply()
+    private fun saveSubs() = SubStore.save(prefs, subs)
     private fun saveUa() { uaField?.let { prefs.edit().putString("ua", it.text.toString()).apply() } }
     private fun hwid() = Settings.Secure.getString(contentResolver, Settings.Secure.ANDROID_ID)
         ?: prefs.getString("rid", null) ?: UUID.randomUUID().toString().also { prefs.edit().putString("rid", it).apply() }
@@ -252,6 +258,8 @@ class MainActivity : Activity() {
             "Как есть" to "As is", "По пингу" to "By ping", "По имени" to "By name", "Улучшения" to "Upgrades",
             "Telegram" to "Telegram", "Ещё" to "More", "Мой IP" to "My IP",
             "Отклик" to "Feedback", "Виброотклик" to "Haptic feedback",
+            "Подписки" to "Subscriptions", "Серверы" to "Servers", "Вручную" to "Manual", "Ссылка" to "Link",
+            "Удалить" to "Delete", "Автообновление при запуске" to "Auto-update on launch",
             "Скопировано" to "Copied", "Нажмите, чтобы узнать" to "Tap to check", "нет ответа" to "No response",
             "Ни один сервер не отвечает. Возможно, включены белые списки: нужен сервер с разрешённым IP/SNI" to "No server responded. Check the server IP/SNI allowlist.",
             "Сначала добавьте и выберите сервер" to "Add and select a server first", "Сначала вставьте ссылку подписки" to "Paste a subscription link first",
@@ -279,6 +287,8 @@ class MainActivity : Activity() {
             "По пингу" to "Op ping", "По имени" to "Op naam", "Улучшения" to "Upgrades",
             "Telegram" to "Telegram", "Ещё" to "Meer", "Мой IP" to "Mijn IP",
             "Отклик" to "Feedback", "Виброотклик" to "Haptische feedback",
+            "Подписки" to "Abonnementen", "Серверы" to "Servers", "Вручную" to "Handmatig", "Ссылка" to "Link",
+            "Удалить" to "Verwijderen", "Автообновление при запуске" to "Automatisch bijwerken bij start",
             "Скопировано" to "Gekopieerd", "Нажмите, чтобы узнать" to "Tik om te controleren",
             "нет ответа" to "Geen antwoord", "Сначала добавьте и выберите сервер" to "Voeg eerst een server toe en selecteer deze",
             "Сначала вставьте ссылку подписки" to "Plak eerst een abonnementlink", "Загружаю подписку…" to "Abonnement laden…",
@@ -566,6 +576,7 @@ class MainActivity : Activity() {
         }
         e.apply()
         links = prefs.getString("links", "")!!.lines().filter { it.isNotBlank() }.toMutableList()
+        subs = SubStore.load(prefs)
         selected = prefs.getInt("selected", 0); sort = prefs.getInt("sort", 0)
         build()
     }
@@ -597,6 +608,45 @@ class MainActivity : Activity() {
     private fun setPing(tv: TextView, ms: Int?) {
         tv.text = when { ms == null -> ""; ms < 0 -> localized("нет ответа"); else -> if (prefs.getString("language", "ru") == "en") "$ms ms" else if (prefs.getString("language", "ru") == "nl") "$ms ms" else "$ms мс" }
         tv.setTextColor(Color.parseColor(when { ms == null -> return; ms in 1..149 -> "#1FA971"; ms in 150..399 -> "#F28C28"; else -> "#E5484D" }))
+    }
+
+    /** One subscription: title, traffic, expiry, and its own Refresh / Link / Delete buttons. */
+    private fun subCard(col: LinearLayout, sub: SubEntry, top: Int) {
+        val c = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; background = bgd(card); setPadding(dp(16), dp(14), dp(16), dp(14))
+        }
+        c.addView(text(sub.title(), 16f, tx, true))
+        val meta = StringBuilder("Серверов: ${sub.links.size}")
+        if (sub.updated > 0L) meta.append(" · обновлено ").append(SimpleDateFormat("dd.MM HH:mm", Locale.getDefault()).format(Date(sub.updated)))
+        c.put(text(meta.toString(), 12f, dim), 4)
+        val parts = sub.info.split("|")
+        if (parts.size >= 4) {
+            val used = parts[1].toLongOrNull() ?: 0L
+            val total = parts[2].toLongOrNull() ?: 0L
+            val exp = parts[3].toLongOrNull() ?: 0L
+            if (total > 0L) {
+                c.put(text("%.1f из %.1f ГБ".format(used / 1073741824.0, total / 1073741824.0), 13f, dim), 8)
+                val frac = (used.toFloat() / total).coerceIn(0f, 1f)
+                val bar = LinearLayout(this).apply { background = bgd(bg, 4) }
+                bar.addView(View(this).apply { background = bgd(ac, 4) }, LinearLayout.LayoutParams(0, dp(6), frac))
+                bar.addView(View(this), LinearLayout.LayoutParams(0, dp(6), 1f - frac))
+                c.put(bar, 8)
+            }
+            if (exp > 0L) {
+                val expired = exp * 1000 < System.currentTimeMillis()
+                val label = (if (expired) "Истекла " else "До ") + SimpleDateFormat("dd.MM.yyyy", Locale.getDefault()).format(Date(exp * 1000))
+                c.put(text(label, 13f, if (expired) Color.parseColor("#E5484D") else dim), 8)
+            }
+        }
+        val row = LinearLayout(this)
+        row.put(pill("Обновить") { refreshSubs(listOf(sub)) }, 0, 1f)
+        row.put(pill("Ссылка") {
+            getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("subscription", sub.url))
+            Toast.makeText(this, localized("Скопировано"), Toast.LENGTH_SHORT).show()
+        }, 0, 1f)
+        row.put(pill("Удалить") { confirmDeleteSub(sub) }.apply { setTextColor(Color.parseColor("#E5484D")) }, 0, 1f)
+        c.put(row, 12)
+        col.put(c, top)
     }
 
     private fun mainPage(col: LinearLayout) {
@@ -632,25 +682,14 @@ class MainActivity : Activity() {
             }
         })
 
-        prefs.getString("info", null)?.split("|")?.let { i ->
-            val used = i[1].toLong(); val total = i[2].toLong(); val exp = i[3].toLong()
-            val c = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; background = bgd(card); setPadding(dp(16), dp(14), dp(16), dp(14)) }
-            c.addView(text(i[0].ifBlank { "Подписка" }, 16f, tx, true))
-            if (total > 0) {
-                c.put(text("%.1f из %.1f ГБ".format(used / 1073741824.0, total / 1073741824.0), 13f, dim), 4)
-                val frac = (used.toFloat() / total).coerceIn(0f, 1f)
-                val bar = LinearLayout(this).apply { background = bgd(bg, 4) }
-                bar.addView(View(this).apply { background = bgd(ac, 4) }, LinearLayout.LayoutParams(0, dp(6), frac))
-                bar.addView(View(this), LinearLayout.LayoutParams(0, dp(6), 1f - frac))
-                c.put(bar, 10)
-            }
-            if (exp > 0) c.put(text("До " + SimpleDateFormat("dd.MM.yyyy", Locale.getDefault()).format(Date(exp * 1000)), 13f, dim), 8)
-            col.put(c, 24)
+        if (subs.isNotEmpty()) {
+            col.put(text("Подписки", 13f, dim), 24)
+            subs.toList().forEachIndexed { i, s -> subCard(col, s, if (i == 0) 8 else 10) }
         }
 
         val row = LinearLayout(this)
         row.put(pill("Вставить") { paste() }, 0, 1f)
-        row.put(pill("Обновить") { refreshSub() }, 0, 1f)
+        row.put(pill("Обновить") { refreshSubs(subs.toList()) }, 0, 1f)
         row.put(pill("Пинг") { pingAll(false) }, 0, 1f)
         row.put(pill("Лучший", true) { pingAll(true) }, 0, 1f)
         col.put(row, 16)
@@ -660,6 +699,7 @@ class MainActivity : Activity() {
         }
         col.put(chips, 8)
         pingTv.clear()
+        if (links.isNotEmpty()) col.put(text("Серверы: ${links.size}", 13f, dim), 16)
         val idx = links.indices.toMutableList()
         when (sort) {
             1 -> idx.sortBy { pingMs[links[it]]?.takeIf { p -> p > 0 } ?: Int.MAX_VALUE }
@@ -667,15 +707,25 @@ class MainActivity : Activity() {
         }
         idx.forEach { i ->
             val l = links[i]
+            val owner = subs.firstOrNull { l in it.links }
             val r = LinearLayout(this).apply {
-                gravity = Gravity.CENTER_VERTICAL; setPadding(dp(16), dp(14), dp(16), dp(14))
+                gravity = Gravity.CENTER_VERTICAL; setPadding(dp(16), dp(10), dp(6), dp(10))
                 background = bgd(card, 14, if (i == selected) ac else 0)
                 setOnClickListener { selected = i; save(); build() }
                 setOnLongClickListener { confirmDeleteServer(i); true }
                 press(this)
             }
-            r.addView(text(srv(l)?.name ?: "?", 15f, tx, i == selected), LinearLayout.LayoutParams(0, -2, 1f))
+            val names = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            names.addView(text(srv(l)?.name ?: "?", 15f, tx, i == selected))
+            names.addView(text(owner?.title() ?: "Вручную", 11f, dim))
+            r.addView(names, LinearLayout.LayoutParams(0, -2, 1f))
             val p = text("", 13f, dim, true); setPing(p, pingMs[l]); pingTv[l] = p; r.addView(p)
+            // a real delete button, long-press still works too
+            val del = text("✕", 16f, dim, true).apply {
+                gravity = Gravity.CENTER; minWidth = dp(44); minHeight = dp(44)
+                setOnClickListener { confirmDeleteServer(i) }
+            }
+            r.addView(del)
             col.put(r, 8)
         }
         if (links.isEmpty()) col.put(text("Скопируйте ключ или ссылку подписки и нажмите «Вставить». Сервер удаляется долгим нажатием.", 14f, dim), 24)
@@ -734,41 +784,126 @@ class MainActivity : Activity() {
             .show()
     }
 
+    /** Servers that belong to some other subscription than [except]. */
+    private fun otherSubLinks(except: SubEntry?): Set<String> =
+        subs.filter { it !== except }.flatMap { it.links }.toSet()
+
+    /** Keeps the same server selected after the list changed, or falls back to the first one. */
+    private fun reselect(selectedLink: String?) {
+        selected = if (links.isEmpty()) 0 else (selectedLink?.let { links.indexOf(it) } ?: -1).let { if (it >= 0) it else 0 }
+    }
+
     private fun confirmDeleteServer(index: Int) {
         if (index !in links.indices) return
-        val serverLink = links[index]
-        val subscriptionLinks = prefs.getString("sub_links", "")!!.lines().filter { it.isNotBlank() }.toSet()
-        // Older app versions stored the URL and metadata, but not the exact server membership.
-        val legacySubscription = subscriptionLinks.isEmpty() && prefs.contains("subUrl")
-        val belongsToSubscription = serverLink in subscriptionLinks || legacySubscription
-        val message = if (belongsToSubscription) {
-            "Этот сервер получен из подписки. Удалить серверы этой подписки и саму запись подписки?"
-        } else "Удалить этот сервер?"
+        val link = links[index]
+        val owner = subs.firstOrNull { link in it.links }
+        val name = srv(link)?.name ?: "?"
+        val message = if (owner != null) {
+            "Сервер «$name» из подписки «${owner.title()}». Удалится только он, после обновления подписки сервер вернётся."
+        } else "Удалить сервер «$name»?"
         AlertDialog.Builder(this)
             .setTitle("Удаление сервера")
             .setMessage(message)
             .setNegativeButton(localized("Отмена"), null)
-            .setPositiveButton("Удалить") { _, _ ->
-                val selectedLink = links.getOrNull(selected)
-                val removesActive = if (belongsToSubscription) {
-                    selectedLink != null && (selectedLink in subscriptionLinks || legacySubscription)
-                } else selectedLink == serverLink
-                if (belongsToSubscription) {
-                    if (legacySubscription) links.clear() else links.removeAll { it in subscriptionLinks }
-                    prefs.edit().remove("subUrl").remove("info").remove("sub_links").apply()
-                } else {
-                    links.removeAt(index)
+            .setPositiveButton("Удалить") { _, _ -> deleteServer(index) }
+            .show()
+    }
+
+    private fun deleteServer(index: Int) {
+        if (index !in links.indices) return
+        val link = links[index]
+        val selectedLink = links.getOrNull(selected)
+        links.removeAt(index)
+        subs.forEach { it.links.remove(link) }
+        reselect(selectedLink)
+        if (selectedLink == link && TunnelService.connected) startService(Intent(this, TunnelService::class.java))
+        saveSubs(); save()
+        note = "Сервер удалён"
+        build()
+    }
+
+    private fun confirmDeleteSub(sub: SubEntry) {
+        AlertDialog.Builder(this)
+            .setTitle("Удалить подписку?")
+            .setMessage("«${sub.title()}»: будут удалены ссылка подписки и её серверы (${sub.links.size}). Серверы, добавленные вручную, останутся.")
+            .setNegativeButton(localized("Отмена"), null)
+            .setPositiveButton("Удалить") { _, _ -> deleteSub(sub) }
+            .show()
+    }
+
+    private fun deleteSub(sub: SubEntry) {
+        val selectedLink = links.getOrNull(selected)
+        val keep = otherSubLinks(sub)
+        val gone = sub.links.filter { it !in keep }.toSet()
+        links.removeAll { it in gone }
+        subs.remove(sub)
+        reselect(selectedLink)
+        if (selectedLink != null && selectedLink in gone && TunnelService.connected) startService(Intent(this, TunnelService::class.java))
+        saveSubs(); save()
+        note = "Подписка удалена"
+        build()
+    }
+
+    /** Puts a freshly downloaded subscription into the server list. Returns the server count, or -1 if it is empty. */
+    private fun applyFetched(sub: SubEntry, r: Sub): Int {
+        val plain = if ("://" in r.body) r.body else runCatching { decode64(r.body) }.getOrDefault("")
+        val found = plain.lines().map { it.trim() }.filter { parseLink(it) != null }.distinct()
+        if (found.isEmpty()) return -1
+        val selectedLink = links.getOrNull(selected)
+        val keep = otherSubLinks(sub)
+        val old = sub.links.toSet()
+        // drop what this subscription used to have, unless it is still there or another subscription has it
+        links.removeAll { it in old && it !in keep && it !in found }
+        for (l in found) if (l !in links) links.add(l)
+        sub.links = found.toMutableList()
+        sub.info = r.info
+        sub.updated = System.currentTimeMillis()
+        reselect(selectedLink)
+        return found.size
+    }
+
+    private fun refreshSubs(targets: List<SubEntry>, silent: Boolean = false) {
+        if (targets.isEmpty()) {
+            if (!silent) { note = "Сначала вставьте ссылку подписки"; build() }
+            return
+        }
+        if (!silent) { note = "Загружаю подписку…"; build() }
+        val hw = if (prefs.getBoolean("hwid", true)) hwid() else null
+        val ua = prefs.getString("ua", "Vortex/1.0")!!
+        thread {
+            val results = targets.map { s -> s to runCatching { fetchSub(s.url, ua, hw) }.getOrNull() }
+            runOnUiThread {
+                var ok = 0
+                var fail = 0
+                var servers = 0
+                for ((s, r) in results) {
+                    val count = if (r == null) -1 else applyFetched(s, r)
+                    if (count < 0) {
+                        fail++
+                        // a subscription that never loaded is not worth keeping
+                        if (s.updated == 0L && s.links.isEmpty()) subs.remove(s)
+                    } else {
+                        ok++
+                        servers += count
+                    }
                 }
-                selected = if (links.isEmpty()) 0 else {
-                    val preserved = selectedLink?.let { links.indexOf(it) } ?: -1
-                    if (preserved >= 0) preserved else index.coerceIn(0, links.lastIndex)
+                saveSubs(); save()
+                if (!silent || fail > 0) {
+                    note = when {
+                        ok == 0 -> "Не удалось загрузить подписку"
+                        fail > 0 -> "Обновлено подписок: $ok, с ошибкой: $fail"
+                        else -> "Обновлено подписок: $ok · серверов: $servers"
+                    }
                 }
-                if (removesActive && TunnelService.connected) startService(Intent(this, TunnelService::class.java))
-                save()
-                note = if (belongsToSubscription) "Подписка и её серверы удалены" else "Сервер удалён"
                 build()
             }
-            .show()
+        }
+    }
+
+    private fun addSubscription(url: String) {
+        val existing = subs.firstOrNull { it.url == url }
+        val sub = existing ?: SubEntry(SubStore.newId(), url, "", mutableListOf(), 0L).also { subs.add(it); saveSubs() }
+        refreshSubs(listOf(sub))
     }
 
     private fun colorDialog(title: String, key: String, fallback: String) {
@@ -839,6 +974,9 @@ class MainActivity : Activity() {
             else -> "Исключено приложений: $bypassCount. Они будут работать напрямую, остальные — через VPN."
         }
         col.put(text(bypassSummary, 13f, dim), 4)
+        col.put(text("Подписки", 16f, tx, true), 24)
+        col.put(toggle("Автообновление при запуске", "autosub", false), 8)
+        col.put(text("При запуске приложения серверы всех подписок обновляются сами. Серверы, добавленные вручную, не трогаются.", 13f, dim), 4)
         col.put(text("Белые списки", 16f, tx, true), 24)
         col.put(text("Дробит TLS-рукопожатие, помогает против DPI. Сам по себе белые списки не обходит: нужен сервер с разрешённым IP или SNI.", 13f, dim), 4)
         col.put(toggle("Фрагментация TLS", "frag", false), 8)
@@ -893,27 +1031,7 @@ class MainActivity : Activity() {
 
     private fun paste() {
         val t = getSystemService(ClipboardManager::class.java).primaryClip?.getItemAt(0)?.text?.toString()?.trim() ?: return
-        if (t.startsWith("https://")) { prefs.edit().putString("subUrl", t).apply(); refreshSub() } else addLinks(t)
-    }
-
-    private fun refreshSub() {
-        val url = prefs.getString("subUrl", null) ?: run { note = "Сначала вставьте ссылку подписки"; build(); return }
-        note = "Загружаю подписку…"; build()
-        val hw = if (prefs.getBoolean("hwid", true)) hwid() else null
-        val ua = prefs.getString("ua", "Vortex/1.0")!!
-        thread {
-            val r = runCatching { fetchSub(url, ua, hw) }.getOrNull()
-            runOnUiThread {
-                if (r == null) { note = "Не удалось загрузить подписку"; build() }
-                else {
-                    val plain = if ("://" in r.body) r.body else runCatching { decode64(r.body) }.getOrDefault("")
-                    val found = plain.lines().map { it.trim() }.filter { parseLink(it) != null }.distinct()
-                    links.clear(); links.addAll(found); selected = 0
-                    prefs.edit().putString("info", r.info).putString("sub_links", found.joinToString("\n")).apply()
-                    save(); note = "Добавлено серверов: ${found.size}"; build()
-                }
-            }
-        }
+        if (t.startsWith("https://") || t.startsWith("http://")) addSubscription(t) else addLinks(t)
     }
 
     private fun addLinks(text: String) {
