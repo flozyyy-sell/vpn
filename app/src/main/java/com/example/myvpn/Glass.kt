@@ -21,12 +21,12 @@ import android.graphics.drawable.Drawable
 import android.view.View
 
 /**
- * iOS-style "liquid glass" surface.
+ * Frosted "liquid glass" panel, like the reference: the blurred scene behind it shows through,
+ * lightened by a white veil, with a thin bright rim (strongest top-left and bottom-right)
+ * and a faint inner edge. No glare, no gloss.
  *
- * Layers (bottom to top): frosted copy of the blurred backdrop (see [GlassBackdrop]),
- * a light wash, translucent tint, bottom shade, bottom caustic glow, top sheen,
- * inner bevel, a specular highlight that follows the phone tilt, an occasional
- * glare sweep, and a thin specular rim that is bright in the top-left and bottom-right.
+ * Layers (bottom to top): blurred backdrop (see [GlassBackdrop]), white veil, tint,
+ * inner edge, rim. Accent-filled controls ([strong]) also get a soft top sheen.
  */
 class GlassDrawable(
     private val tint: Int,
@@ -39,48 +39,22 @@ class GlassDrawable(
 ) : Drawable() {
     private val backPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         isFilterBitmap = true
-        colorFilter = ColorMatrixColorFilter(ColorMatrix().apply { setSaturation(1.35f) })
+        colorFilter = ColorMatrixColorFilter(ColorMatrix().apply { setSaturation(1.15f) })
     }
-    private val wash = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(if (strong) 0 else 22, 255, 255, 255) }
+    private val wash = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(if (strong) 0 else 44, 255, 255, 255) }
     private val body = Paint(Paint.ANTI_ALIAS_FLAG)
     private val sheen = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val shade = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val caustic = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val spec = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val glarePaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val rim = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
-    private val bevel = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val edge = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val outer = RectF()
     private val inner = RectF()
     private val ringRect = RectF()
-    private val specM = Matrix()
-    private val glareM = Matrix()
     private val backM = Matrix()
     private val loc = IntArray(2)
-    private var specShader: Shader? = null
-    private var glareShader: Shader? = null
     private var backShader: BitmapShader? = null
     private var backBitmap: Bitmap? = null
     private var corner = 0f
-    private var bw = 0f
-    private var bh = 0f
-    private var tiltX = 0f
-    private var tiltY = 0f
-    private var glare = -1f
-
-    /** Phone tilt, each axis in -1..1. Moves the specular highlight. */
-    fun tilt(x: Float, y: Float) {
-        tiltX = x
-        tiltY = y
-        invalidateSelf()
-    }
-
-    /** Glare sweep position 0..1, anything outside hides it. */
-    fun sweep(g: Float) {
-        glare = g
-        invalidateSelf()
-    }
 
     private fun mix(c: Int, to: Int, f: Float): Int = Color.argb(
         Color.alpha(c),
@@ -94,77 +68,46 @@ class GlassDrawable(
         val w = b.width().toFloat()
         val h = b.height().toFloat()
         if (w <= 0f || h <= 0f) return
-        bw = w
-        bh = h
         val l = b.left.toFloat()
         val t = b.top.toFloat()
         val r = b.right.toFloat()
         val bt = b.bottom.toFloat()
-        val sw = density * 1.1f
+        val sw = density * 1.2f
         corner = minOf(radius, minOf(w, h) / 2f)
         outer.set(l + sw / 2f, t + sw / 2f, r - sw / 2f, bt - sw / 2f)
-        inner.set(l + sw * 1.8f, t + sw * 1.8f, r - sw * 1.8f, bt - sw * 1.8f)
+        inner.set(l + sw * 2.2f, t + sw * 2.2f, r - sw * 2.2f, bt - sw * 2.2f)
         ringRect.set(l + density, t + density, r - density, bt - density)
 
         body.shader = LinearGradient(
             0f, t, 0f, bt,
-            mix(tint, Color.WHITE, 0.10f), mix(tint, Color.BLACK, 0.06f),
+            mix(tint, Color.WHITE, 0.10f), tint,
             Shader.TileMode.CLAMP
         )
-        sheen.shader = LinearGradient(
-            0f, t, 0f, t + h * 0.55f,
-            Color.argb(if (strong) 84 else 46, 255, 255, 255), Color.argb(0, 255, 255, 255),
-            Shader.TileMode.CLAMP
-        )
-        shade.shader = LinearGradient(
-            0f, t + h * 0.5f, 0f, bt,
-            Color.argb(0, 0, 0, 0), Color.argb(if (strong) 38 else 44, 0, 0, 0),
-            Shader.TileMode.CLAMP
-        )
-        // light bouncing around inside the glass, bottom edge
-        caustic.shader = RadialGradient(
-            (l + r) / 2f, bt, maxOf(h * 1.1f, w * 0.45f),
-            Color.argb(if (strong) 78 else 40, 255, 255, 255), Color.argb(0, 255, 255, 255),
-            Shader.TileMode.CLAMP
-        )
-        // tilt-driven specular highlight: rests in the top-left corner, slides with the phone
-        val sh = RadialGradient(
-            l + w * 0.3f, t + h * 0.15f, maxOf(w, h) * 0.5f,
-            Color.argb(if (strong) 96 else 54, 255, 255, 255), Color.argb(0, 255, 255, 255),
-            Shader.TileMode.CLAMP
-        )
-        spec.shader = sh
-        specShader = sh
-        // glare band that sweeps across now and then
-        val gl = LinearGradient(
-            l, t, l + w * 0.5f, t + h * 0.18f,
-            intArrayOf(
-                Color.argb(0, 255, 255, 255),
-                Color.argb(if (strong) 130 else 84, 255, 255, 255),
-                Color.argb(0, 255, 255, 255)
-            ),
-            floatArrayOf(0f, 0.5f, 1f),
-            Shader.TileMode.CLAMP
-        )
-        glarePaint.shader = gl
-        glareShader = gl
-
-        bevel.strokeWidth = sw * 2.6f
-        bevel.shader = LinearGradient(
+        if (strong) {
+            sheen.shader = LinearGradient(
+                0f, t, 0f, t + h * 0.55f,
+                Color.argb(70, 255, 255, 255), Color.argb(0, 255, 255, 255),
+                Shader.TileMode.CLAMP
+            )
+        }
+        // faint inner edge: the glass looks thick at its border
+        edge.strokeWidth = sw * 2.4f
+        edge.shader = LinearGradient(
             l, t, r, bt,
             intArrayOf(
-                Color.argb(84, 255, 255, 255), Color.argb(0, 255, 255, 255),
-                Color.argb(0, 255, 255, 255), Color.argb(56, 255, 255, 255)
+                Color.argb(90, 255, 255, 255), Color.argb(34, 255, 255, 255),
+                Color.argb(34, 255, 255, 255), Color.argb(70, 255, 255, 255)
             ),
             floatArrayOf(0f, 0.35f, 0.65f, 1f),
             Shader.TileMode.CLAMP
         )
+        // thin rim around the whole panel, strongest top-left and bottom-right
         rim.strokeWidth = sw
         rim.shader = LinearGradient(
             l, t, r, bt,
             intArrayOf(
-                Color.argb(220, 255, 255, 255), Color.argb(40, 255, 255, 255),
-                Color.argb(28, 255, 255, 255), Color.argb(165, 255, 255, 255)
+                Color.argb(235, 255, 255, 255), Color.argb(110, 255, 255, 255),
+                Color.argb(110, 255, 255, 255), Color.argb(195, 255, 255, 255)
             ),
             floatArrayOf(0f, 0.3f, 0.7f, 1f),
             Shader.TileMode.CLAMP
@@ -207,22 +150,8 @@ class GlassDrawable(
         drawBackdrop(canvas)
         shape(canvas, outer, wash)
         shape(canvas, outer, body)
-        shape(canvas, outer, shade)
-        shape(canvas, outer, caustic)
-        shape(canvas, outer, sheen)
-        shape(canvas, inner, bevel)
-        specShader?.let {
-            specM.setTranslate(tiltX * bw * 0.32f, tiltY * bh * 0.42f)
-            it.setLocalMatrix(specM)
-        }
-        shape(canvas, outer, spec)
-        if (glare >= 0f && glare <= 1.1f) {
-            glareShader?.let {
-                glareM.setTranslate(-bw * 0.6f + glare * bw * 1.9f, 0f)
-                it.setLocalMatrix(glareM)
-            }
-            shape(canvas, outer, glarePaint)
-        }
+        if (strong) shape(canvas, outer, sheen)
+        shape(canvas, inner, edge)
         shape(canvas, outer, rim)
         if (ring != 0) shape(canvas, ringRect, ringPaint)
     }
