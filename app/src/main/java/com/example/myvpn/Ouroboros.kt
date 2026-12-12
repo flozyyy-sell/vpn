@@ -5,7 +5,6 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
-import android.graphics.RectF
 import android.view.Choreographer
 import android.view.MotionEvent
 import android.view.View
@@ -14,37 +13,55 @@ import kotlin.math.max
 import kotlin.math.sin
 
 /**
- * White serpent that crawls around the power button and bites its own tail.
- * Tapered scaly body, lit from the top-left, slithering wave, flicking tongue.
+ * Engraving-style white serpent that crawls around the power button, mouth open, about to bite
+ * its own tail. Pale body with a black diamond scale lattice and outline, a head with fangs,
+ * an eye and a flicking forked tongue. Drawn entirely with paths, no image assets.
  */
 class OuroborosOverlay(context: Context, private val fast: Boolean = false) : View(context) {
     private val d = context.resources.displayMetrics.density
     private val twoPi = (2.0 * Math.PI).toFloat()
     private val halfPi = (Math.PI / 2.0).toFloat()
-    private val count = 150
+    private val n = 160
+    private val rows = 84
 
     private fun fillPaint(c: Int) = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL; color = c }
-    private val body = fillPaint(Color.rgb(229, 232, 240))
-    private val shade = fillPaint(Color.argb(150, 120, 128, 150))
-    private val light = fillPaint(Color.argb(235, 255, 255, 255))
-    private val dots = fillPaint(Color.argb(72, 16, 20, 32))
-    private val dark = fillPaint(Color.rgb(10, 12, 18))
-    private val band = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE; color = Color.argb(64, 16, 20, 32); strokeWidth = d * 0.9f
+    private fun strokePaint(c: Int, w: Float) = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        color = c
+        strokeWidth = w
+        strokeJoin = Paint.Join.ROUND
+        strokeCap = Paint.Cap.ROUND
     }
-    private val tongue = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND
-        color = Color.rgb(255, 96, 118); strokeWidth = d * 1.2f
-    }
-    private val halo = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; color = Color.WHITE }
 
-    private val headPath = Path()
-    private val oval = RectF()
-    private val px = FloatArray(count + 1)
-    private val py = FloatArray(count + 1)
-    private val cs = FloatArray(count + 1)
-    private val sn = FloatArray(count + 1)
-    private val hw = FloatArray(count + 1)
+    private val ink = Color.rgb(8, 10, 16)
+    private val fill = fillPaint(Color.rgb(234, 237, 243))
+    private val black = fillPaint(Color.rgb(5, 6, 10))
+    private val eyeShine = fillPaint(Color.WHITE)
+    private val outline = strokePaint(ink, d * 1.3f)
+    private val lattice = strokePaint(Color.argb(205, 8, 10, 16), d * 0.9f)
+    private val glow = strokePaint(Color.WHITE, d * 4f).apply { alpha = 34 }
+    private val halo = strokePaint(Color.WHITE, d * 24f).apply { alpha = 9 }
+    private val tongue = strokePaint(Color.rgb(246, 247, 250), d * 1.5f)
+
+    private val bodyPath = Path()
+    private val mouth = Path()
+    private val lower = Path()
+    private val upper = Path()
+    private val fang1 = Path()
+    private val fang2 = Path()
+    private val latBuf = FloatArray(rows * 8)
+    private val tmp = FloatArray(2)
+    private val headLat = FloatArray(23 * 8)
+
+    init {
+        // diagonal scale lines across the skull, in head-local coordinates
+        var i = 0
+        for (k in -8..14) {
+            val x0 = (-18f + k * 3.4f) * d
+            headLat[i++] = x0; headLat[i++] = -13f * d; headLat[i++] = x0 + 12f * d; headLat[i++] = 8f * d
+            headLat[i++] = x0 + 12f * d; headLat[i++] = -13f * d; headLat[i++] = x0; headLat[i++] = 8f * d
+        }
+    }
 
     private var phase = 0f
     private var wave = 0f
@@ -62,91 +79,140 @@ class OuroborosOverlay(context: Context, private val fast: Boolean = false) : Vi
         }
     }
 
+    private fun radiusAt(s: Float, base: Float): Float =
+        base + d * 1.2f * sin(s * 12.566f - wave) * (0.3f + 0.7f * s)
+
+    private fun halfW(s: Float): Float {
+        val a = (s / 0.5f).coerceIn(0f, 1f)
+        val taper = a * a * (3f - 2f * a)
+        val neck = ((s - 0.84f) / 0.16f).coerceIn(0f, 1f)
+        return d * (0.6f + 6.8f * taper) * (1f - 0.12f * neck)
+    }
+
+    private fun put(buf: FloatArray, idx: Int, s: Float, lat: Float, cx: Float, cy: Float, base: Float, start: Float, sweep: Float) {
+        val a = start + sweep * s
+        val r = radiusAt(s, base) + lat * halfW(s)
+        buf[idx] = cx + cos(a) * r
+        buf[idx + 1] = cy + sin(a) * r
+    }
+
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         val cx = width / 2f
         val cy = height / 2f
         val base = 101f * d
-        // Gap between the snout and the tip of the tail is ~15dp: the head "bites" the tail.
-        val sweep = twoPi - (15f * d) / base
+        // The snout stops ~6dp short of the tail tip: the snake is about to bite.
+        val sweep = twoPi - (34f * d) / base
         val start = Math.toRadians(phase.toDouble()).toFloat()
 
-        // soft halo
-        halo.strokeWidth = 26f * d; halo.alpha = 10
-        canvas.drawCircle(cx, cy, base, halo)
-        halo.strokeWidth = 15f * d; halo.alpha = 18
         canvas.drawCircle(cx, cy, base, halo)
 
-        // geometry: tail (s = 0) -> head (s = 1)
-        for (i in 0..count) {
-            val s = i / count.toFloat()
-            val ang = start + sweep * s
-            val c = cos(ang)
-            val sg = sin(ang)
-            val wob = d * 1.6f * sin(s * 12.566f - wave) * (0.3f + 0.7f * s)
-            val r = base + wob
-            px[i] = cx + c * r
-            py[i] = cy + sg * r
-            cs[i] = c
-            sn[i] = sg
-            val a = (s / 0.5f).coerceIn(0f, 1f)
-            val taper = a * a * (3f - 2f * a)
-            val neck = ((s - 0.82f) / 0.13f).coerceIn(0f, 1f)
-            hw[i] = d * (0.5f + 5.4f * taper) * (1f - 0.22f * neck)
+        // body outline polygon: outer edge tail -> head, inner edge head -> tail
+        bodyPath.reset()
+        for (i in 0..n) {
+            val s = i / n.toFloat()
+            put(tmp, 0, s, 1f, cx, cy, base, start, sweep)
+            if (i == 0) bodyPath.moveTo(tmp[0], tmp[1]) else bodyPath.lineTo(tmp[0], tmp[1])
         }
-
-        // body, then shadow side (bottom-right), then highlight (top-left)
-        for (i in 0..count) canvas.drawCircle(px[i], py[i], hw[i], body)
-        for (i in 0..count) canvas.drawCircle(px[i] + 0.26f * hw[i], py[i] + 0.34f * hw[i], hw[i] * 0.5f, shade)
-        for (i in 0..count) canvas.drawCircle(px[i] - 0.30f * hw[i], py[i] - 0.40f * hw[i], hw[i] * 0.32f, light)
-
-        // scale pattern: diamonds and cross bands
-        var i = 4
-        while (i < count - 6) {
-            if (hw[i] > 2.6f * d) {
-                if ((i / 4) % 2 == 0) {
-                    canvas.drawCircle(px[i], py[i], hw[i] * 0.30f, dots)
-                } else {
-                    canvas.drawLine(
-                        px[i] - cs[i] * hw[i] * 0.85f, py[i] - sn[i] * hw[i] * 0.85f,
-                        px[i] + cs[i] * hw[i] * 0.85f, py[i] + sn[i] * hw[i] * 0.85f, band
-                    )
-                }
-            }
-            i += 4
+        for (i in n downTo 0) {
+            val s = i / n.toFloat()
+            put(tmp, 0, s, -1f, cx, cy, base, start, sweep)
+            bodyPath.lineTo(tmp[0], tmp[1])
         }
+        bodyPath.close()
+        canvas.drawPath(bodyPath, glow)
+        canvas.drawPath(bodyPath, fill)
 
-        // head
+        // diamond scale lattice: two diagonals per row, crossing the body
+        var k = 0
+        val s0min = 0.02f
+        val s1max = 0.965f
+        for (row in 0 until rows) {
+            val a0 = s0min + (s1max - s0min) * row / rows
+            val a1 = s0min + (s1max - s0min) * (row + 1) / rows
+            put(latBuf, k, a0, -0.92f, cx, cy, base, start, sweep)
+            put(latBuf, k + 2, a1, 0.92f, cx, cy, base, start, sweep)
+            k += 4
+            put(latBuf, k, a0, 0.92f, cx, cy, base, start, sweep)
+            put(latBuf, k + 2, a1, -0.92f, cx, cy, base, start, sweep)
+            k += 4
+        }
+        canvas.drawLines(latBuf, 0, k, lattice)
+        canvas.drawPath(bodyPath, outline)
+
+        // head, local coordinates: +x is the direction of travel, -y is the outside of the ring
+        put(tmp, 0, 1f, 0f, cx, cy, base, start, sweep)
+        val u = d
         canvas.save()
-        canvas.translate(px[count], py[count])
+        canvas.translate(tmp[0], tmp[1])
         canvas.rotate(Math.toDegrees((start + sweep + halfPi).toDouble()).toFloat())
-        headPath.reset()
-        headPath.moveTo(-9f * d, -4.4f * d)
-        headPath.cubicTo(-3f * d, -9.2f * d, 5.5f * d, -7.6f * d, 11.5f * d, -2.7f * d)
-        headPath.quadTo(14f * d, 0f, 11.5f * d, 2.7f * d)
-        headPath.cubicTo(5.5f * d, 7.6f * d, -3f * d, 9.2f * d, -9f * d, 4.4f * d)
-        headPath.close()
-        canvas.drawPath(headPath, body)
-        oval.set(-4f * d, 2.2f * d, 8f * d, 6.4f * d)
-        canvas.drawOval(oval, shade)
-        oval.set(-5f * d, -6.2f * d, 6f * d, -2.2f * d)
-        canvas.drawOval(oval, light)
-        // eyes + nostrils
-        canvas.drawCircle(5.5f * d, -4.0f * d, 1.9f * d, dark)
-        canvas.drawCircle(5.5f * d, 4.0f * d, 1.9f * d, dark)
-        canvas.drawCircle(5.0f * d, -4.5f * d, 0.6f * d, light)
-        canvas.drawCircle(5.0f * d, 3.5f * d, 0.6f * d, light)
-        canvas.drawCircle(10.3f * d, -1.1f * d, 0.7f * d, dark)
-        canvas.drawCircle(10.3f * d, 1.1f * d, 0.7f * d, dark)
-        // tongue flick
-        val ext = max(0f, sin(wave * 1.9f))
-        if (ext > 0.05f) {
-            val x0 = 13.2f * d
-            val x1 = x0 + ext * 6f * d
-            canvas.drawLine(x0, 0f, x1, 0f, tongue)
-            canvas.drawLine(x1, 0f, x1 + ext * 2.4f * d, -ext * 1.8f * d, tongue)
-            canvas.drawLine(x1, 0f, x1 + ext * 2.4f * d, ext * 1.8f * d, tongue)
-        }
+
+        // open mouth
+        mouth.reset()
+        mouth.moveTo(0f, -2.5f * u)
+        mouth.lineTo(26f * u, -3.6f * u)
+        mouth.lineTo(23.5f * u, 11f * u)
+        mouth.lineTo(0f, 3f * u)
+        mouth.close()
+        canvas.drawPath(mouth, black)
+
+        // lower jaw
+        lower.reset()
+        lower.moveTo(-10f * u, 7f * u)
+        lower.cubicTo(-2f * u, 11.5f * u, 12f * u, 13.6f * u, 24f * u, 13.2f * u)
+        lower.quadTo(27.4f * u, 12.4f * u, 25.5f * u, 10f * u)
+        lower.lineTo(2f * u, 3f * u)
+        lower.lineTo(-5f * u, 3.8f * u)
+        lower.close()
+        canvas.drawPath(lower, fill)
+        canvas.drawPath(lower, outline)
+
+        // skull and upper jaw, with scale lattice clipped to it
+        upper.reset()
+        upper.moveTo(-17f * u, -6.5f * u)
+        upper.cubicTo(-12f * u, -9f * u, -7f * u, -10.5f * u, 0f, -10.5f * u)
+        upper.cubicTo(8f * u, -10.5f * u, 16f * u, -8.6f * u, 26f * u, -5.2f * u)
+        upper.quadTo(29f * u, -3.9f * u, 26.4f * u, -2.7f * u)
+        upper.lineTo(2f * u, -2.2f * u)
+        upper.lineTo(-6f * u, 1.5f * u)
+        upper.cubicTo(-10f * u, 4f * u, -14f * u, 5.5f * u, -17f * u, 6.5f * u)
+        upper.close()
+        canvas.drawPath(upper, fill)
+        canvas.save()
+        canvas.clipPath(upper)
+        canvas.drawLines(headLat, lattice)
+        canvas.restore()
+        canvas.drawPath(upper, outline)
+
+        // fangs
+        fang1.reset()
+        fang1.moveTo(18.6f * u, -2.9f * u)
+        fang1.lineTo(21.2f * u, 5.4f * u)
+        fang1.lineTo(22.6f * u, -3.1f * u)
+        fang1.close()
+        fang2.reset()
+        fang2.moveTo(10f * u, -2.6f * u)
+        fang2.lineTo(12.1f * u, 3.2f * u)
+        fang2.lineTo(13.4f * u, -2.7f * u)
+        fang2.close()
+        canvas.drawPath(fang1, fill)
+        canvas.drawPath(fang1, outline)
+        canvas.drawPath(fang2, fill)
+        canvas.drawPath(fang2, outline)
+
+        // eye, brow, nostril
+        canvas.drawLine(0f, -8.6f * u, 9.5f * u, -7.6f * u, outline)
+        canvas.drawCircle(5f * u, -6.2f * u, 2.2f * u, black)
+        canvas.drawCircle(4.3f * u, -6.9f * u, 0.7f * u, eyeShine)
+        canvas.drawCircle(23f * u, -4.6f * u, 0.6f * u, black)
+
+        // forked tongue flicking toward the tail
+        val ext = max(0f, sin(wave * 1.6f))
+        val x1 = (24f + ext * 11f) * u
+        canvas.drawLine(7f * u, 1.6f * u, x1, 5.2f * u, tongue)
+        canvas.drawLine(x1, 5.2f * u, x1 + 5f * u, 2.6f * u, tongue)
+        canvas.drawLine(x1, 5.2f * u, x1 + 5f * u, 7.8f * u, tongue)
+
         canvas.restore()
     }
 
