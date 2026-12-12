@@ -1,7 +1,5 @@
 package com.example.myvpn
 
-import android.animation.Animator
-import android.animation.AnimatorListenerAdapter
 import android.animation.ObjectAnimator
 import android.animation.PropertyValuesHolder
 import android.animation.ValueAnimator
@@ -18,10 +16,6 @@ import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.ColorDrawable
-import android.hardware.Sensor
-import android.hardware.SensorEvent
-import android.hardware.SensorEventListener
-import android.hardware.SensorManager
 import eightbitlab.com.blurview.BlurView
 import android.net.VpnService
 import android.os.Build
@@ -51,7 +45,7 @@ import java.text.SimpleDateFormat
 import java.util.*
 import kotlin.concurrent.thread
 
-class MainActivity : Activity(), SensorEventListener {
+class MainActivity : Activity() {
     private val prefs by lazy { getSharedPreferences("app", MODE_PRIVATE) }
     private var links = mutableListOf<String>()
     private val pings = mutableMapOf<String, String>()
@@ -77,12 +71,8 @@ class MainActivity : Activity(), SensorEventListener {
     private var bg = 0; private var card = 0; private var tx = 0; private var dim = 0; private var ac = 0; private var ink = 0
     private var th: Th = Th("", "#FFFFFF", "#000000", "#111111")
 
-    // Every glass surface of the current screen: they all get the phone tilt and the glare sweep.
+    // Every glass surface of the current screen; the backdrop animation asks them to redraw.
     private val glassList = ArrayList<GlassDrawable>()
-    private var tiltX = 0f
-    private var tiltY = 0f
-    private var glareAnim: ValueAnimator? = null
-    private val sensors by lazy { getSystemService(SENSOR_SERVICE) as SensorManager }
 
     // Tab switch animation: which way the new page slides in from, and whether to stagger its cards.
     private var slideDir = 1
@@ -144,10 +134,6 @@ class MainActivity : Activity(), SensorEventListener {
         super.onResume()
         TunnelService.onChange = { runOnUiThread { build() } }
         build()
-        sensors.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)?.let {
-            sensors.registerListener(this, it, SensorManager.SENSOR_DELAY_UI)
-        }
-        startGlare()
         if (quickConnectPending) h.post {
             if (quickConnectPending) {
                 quickConnectPending = false
@@ -155,53 +141,13 @@ class MainActivity : Activity(), SensorEventListener {
             }
         }
     }
-    override fun onPause() {
-        saveUa(); h.removeCallbacksAndMessages(null); h2.removeCallbacksAndMessages(null); TunnelService.onChange = null
-        sensors.unregisterListener(this)
-        glareAnim?.removeAllListeners(); glareAnim?.cancel()
-        super.onPause()
-    }
+    override fun onPause() { saveUa(); h.removeCallbacksAndMessages(null); h2.removeCallbacksAndMessages(null); TunnelService.onChange = null; super.onPause() }
     @Deprecated("") override fun onBackPressed() {
         if (tab == 1 && more == 0 && web?.canGoBack() == true) web?.goBack()
         else if (tab != 0) { slideDir = -1; tab = 0; build() } else super.onBackPressed()
     }
 
-    // Phone tilt moves the specular highlight on every glass surface.
-    override fun onSensorChanged(e: SensorEvent) {
-        val nx = (-e.values[0] / 6f).coerceIn(-1f, 1f)
-        val ny = ((e.values[1] - 6f) / 6f).coerceIn(-1f, 1f)
-        val fx = tiltX + (nx - tiltX) * 0.12f
-        val fy = tiltY + (ny - tiltY) * 0.12f
-        if (kotlin.math.abs(fx - tiltX) + kotlin.math.abs(fy - tiltY) < 0.004f) return
-        tiltX = fx
-        tiltY = fy
-        for (g in glassList) g.tilt(tiltX, tiltY)
-    }
-
-    override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
-
-    // A glare band sweeps over all glass every few seconds.
-    private fun startGlare() {
-        glareAnim?.removeAllListeners(); glareAnim?.cancel()
-        val a = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 1500
-            addUpdateListener { v ->
-                val gv = v.animatedValue as Float
-                glassList.forEachIndexed { i, g ->
-                    val x = gv * 1.4f - (i % 10) * 0.035f
-                    g.sweep(if (x < 0f) -1f else x)
-                }
-            }
-            addListener(object : AnimatorListenerAdapter() {
-                override fun onAnimationEnd(animation: Animator) {
-                    for (g in glassList) g.sweep(-1f)
-                    h.postDelayed({ startGlare() }, 6500)
-                }
-            })
-        }
-        glareAnim = a
-        a.start()
-    }
+    private fun hapticsOn() = prefs.getBoolean("haptics", true)
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
     private fun save() = prefs.edit().putString("links", links.joinToString("\n")).putInt("selected", selected).apply()
@@ -234,7 +180,6 @@ class MainActivity : Activity(), SensorEventListener {
         val accentFill = c == ac
         val tint = if (accentFill) Color.argb(215, Color.red(c), Color.green(c), Color.blue(c)) else c
         return GlassDrawable(tint, dp(rr).toFloat(), oval, ringColor, resources.displayMetrics.density, accentFill).also {
-            it.tilt(tiltX, tiltY)
             glassList.add(it)
         }
     }
@@ -272,7 +217,7 @@ class MainActivity : Activity(), SensorEventListener {
         val hues = if (grey) floatArrayOf(215f, 262f, 190f, 300f, 235f)
             else floatArrayOf(hsv[0], (hsv[0] + 38f) % 360f, (hsv[0] + 322f) % 360f, (hsv[0] + 170f) % 360f, (hsv[0] + 95f) % 360f)
         val s = if (grey) 0.38f else 0.62f
-        val v = if (grey) 0.48f else 0.62f
+        val v = if (grey) 0.44f else 0.52f
         return IntArray(5) { Color.HSVToColor(floatArrayOf(hues[it], s, v)) }
     }
 
@@ -306,6 +251,7 @@ class MainActivity : Activity(), SensorEventListener {
             "Вставить ключ или ссылку подписки и нажать «Вставить». Сервер удаляется долгим нажатием." to "Paste a key or subscription link using Paste. Long-press a server to remove it.",
             "Как есть" to "As is", "По пингу" to "By ping", "По имени" to "By name", "Улучшения" to "Upgrades",
             "Telegram" to "Telegram", "Ещё" to "More", "Мой IP" to "My IP",
+            "Отклик" to "Feedback", "Виброотклик" to "Haptic feedback",
             "Скопировано" to "Copied", "Нажмите, чтобы узнать" to "Tap to check", "нет ответа" to "No response",
             "Ни один сервер не отвечает. Возможно, включены белые списки: нужен сервер с разрешённым IP/SNI" to "No server responded. Check the server IP/SNI allowlist.",
             "Сначала добавьте и выберите сервер" to "Add and select a server first", "Сначала вставьте ссылку подписки" to "Paste a subscription link first",
@@ -332,6 +278,7 @@ class MainActivity : Activity(), SensorEventListener {
             "Активировать" to "Activeren", "Промокод" to "Promocode", "Как есть" to "Zoals het is",
             "По пингу" to "Op ping", "По имени" to "Op naam", "Улучшения" to "Upgrades",
             "Telegram" to "Telegram", "Ещё" to "Meer", "Мой IP" to "Mijn IP",
+            "Отклик" to "Feedback", "Виброотклик" to "Haptische feedback",
             "Скопировано" to "Gekopieerd", "Нажмите, чтобы узнать" to "Tik om te controleren",
             "нет ответа" to "Geen antwoord", "Сначала добавьте и выберите сервер" to "Voeg eerst een server toe en selecteer deze",
             "Сначала вставьте ссылку подписки" to "Plak eerst een abonnementlink", "Загружаю подписку…" to "Abonnement laden…",
@@ -374,7 +321,8 @@ class MainActivity : Activity(), SensorEventListener {
         bg = prefs.getString("custom_bg", null)?.let { runCatching { Color.parseColor(it) }.getOrNull() }
             ?: Color.parseColor(th.b)
         val rawCard = Color.parseColor(th.c)
-        card = if (th.glass) Color.argb(96, Color.red(rawCard), Color.green(rawCard), Color.blue(rawCard)) else rawCard
+        // Glass cards are barely tinted: the frosted backdrop and the white veil do the work.
+        card = if (th.glass) Color.argb(40, Color.red(rawCard), Color.green(rawCard), Color.blue(rawCard)) else rawCard
         tx = Color.parseColor(th.tx)
         dim = Color.parseColor(th.dm)
         val customAc = prefs.getString("custom_accent", null)?.let { runCatching { Color.parseColor(it) }.getOrNull() }
@@ -412,10 +360,7 @@ class MainActivity : Activity(), SensorEventListener {
         val lensView = View(this).apply {
             background = if (th.glass) {
                 GlassDrawable(Color.argb(84, Color.red(ac), Color.green(ac), Color.blue(ac)), dp(24).toFloat(), false, 0,
-                    resources.displayMetrics.density, true, false).also {
-                    it.tilt(tiltX, tiltY)
-                    glassList.add(it)
-                }
+                    resources.displayMetrics.density, true, false).also { glassList.add(it) }
             } else solid(Color.argb(40, 255, 255, 255), 24)
         }
         val bar = SlideBar(this).apply {
@@ -423,6 +368,7 @@ class MainActivity : Activity(), SensorEventListener {
             tabs = nav.size
             current = tab
             this.lens = lensView
+            haptics = { hapticsOn() }
             onHover = { idx -> labels.forEachIndexed { j, t -> t.setTextColor(if (j == idx) selColor else dim) } }
             onSelect = { idx ->
                 if (idx != tab) {
@@ -434,9 +380,8 @@ class MainActivity : Activity(), SensorEventListener {
             addView(lensView, FrameLayout.LayoutParams(0, -1))
             addView(labelRow, FrameLayout.LayoutParams(-1, -2))
             if (th.glass) {
-                val barGlass = GlassDrawable(Color.argb(70, Color.red(rawCard), Color.green(rawCard), Color.blue(rawCard)),
+                val barGlass = GlassDrawable(Color.argb(40, Color.red(rawCard), Color.green(rawCard), Color.blue(rawCard)),
                     dp(30).toFloat(), false, 0, resources.displayMetrics.density, false, false)
-                barGlass.tilt(tiltX, tiltY)
                 glassList.add(barGlass)
                 background = barGlass
                 elevation = dp(16).toFloat()
@@ -662,7 +607,11 @@ class MainActivity : Activity(), SensorEventListener {
             gravity = Gravity.CENTER; elevation = dp(if (th.glass) 12 else 6).toFloat()
             background = if (on) bgd(ac, 85, oval = true) else bgd(card, 85, ac, oval = true)
             if (Build.VERSION.SDK_INT >= 28) { outlineSpotShadowColor = ac; outlineAmbientShadowColor = ac }
-            setOnClickListener { note = null; performHapticFeedback(HapticFeedbackConstants.LONG_PRESS); toggle() }
+            setOnClickListener {
+                note = null
+                if (hapticsOn()) performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                toggle()
+            }
         }
         val powerStage = FrameLayout(this).apply {
             clipChildren = false; clipToPadding = false
@@ -868,6 +817,8 @@ class MainActivity : Activity(), SensorEventListener {
         colorRow.put(pill("Цвет фона") { colorDialog("Цвет фона", "custom_bg", themes[prefs.getInt("accent", 0).coerceIn(themes.indices)].b) }, 0, 1f)
         colorRow.put(pill("Цвет акцента") { colorDialog("Цвет акцента", "custom_accent", themes[prefs.getInt("accent", 0).coerceIn(themes.indices)].a) }, 0, 1f)
         col.put(colorRow, 8)
+        col.put(text("Отклик", 16f, tx, true), 24)
+        col.put(toggle("Виброотклик", "haptics", true), 8)
         col.put(text("Язык", 16f, tx, true), 24)
         val langs = listOf("Русский" to "ru", "English" to "en", "Nederlands" to "nl")
         val langRow = LinearLayout(this)
@@ -932,7 +883,12 @@ class MainActivity : Activity(), SensorEventListener {
 
     private fun toggle(label: String, key: String, def: Boolean) = Switch(this).apply {
         text = localized(label); setTextColor(tx); isChecked = prefs.getBoolean(key, def)
-        setOnCheckedChangeListener { _, v -> prefs.edit().putBoolean(key, v).apply(); if (key == "amoled") build() }
+        setOnCheckedChangeListener { _, v ->
+            prefs.edit().putBoolean(key, v).apply()
+            if (key == "amoled") build()
+            // let the user feel what they just switched on
+            if (key == "haptics" && v) performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        }
     }
 
     private fun paste() {
