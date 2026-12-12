@@ -19,6 +19,8 @@ class SlideBar(context: Context) : FrameLayout(context) {
     var lens: View? = null
     var onHover: (Int) -> Unit = {}
     var onSelect: (Int) -> Unit = {}
+    /** Asked every time before a vibration, so the setting applies instantly. */
+    var haptics: () -> Boolean = { true }
     private var hover = -1
 
     private fun cellW(): Float = (width - paddingLeft - paddingRight) / tabs.toFloat()
@@ -53,7 +55,7 @@ class SlideBar(context: Context) : FrameLayout(context) {
         if (idx != hover) {
             hover = idx
             onHover(idx)
-            performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+            if (haptics()) performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
         }
     }
 
